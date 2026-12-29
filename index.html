@@ -539,9 +539,10 @@ function note(text) {
 // My Camera.app se khulne par downloads seedha My Photo folder mein jaate hain, aur app ka
 // helper (helper.sh) neeche wala console message padhkar wahan se file hata deta hai
 const hasHelper = new URLSearchParams(location.search).get('helper') === 'log';
+const onWeb = location.protocol.startsWith('http'); // website (Render) par khula hai
 
 async function deleteFile(item) {
-  if (!hasHelper) { note('Sirf app se hati. File bhi hatane ke liye window band karke My Camera.app se kholein'); return; }
+  if (!hasHelper) { if (!onWeb) note('Sirf app se hati. File bhi hatane ke liye window band karke My Camera.app se kholein'); return; }
   // Purani cheezon ka naam yaad nahi, unhe content (SHA-256) se pehchante hain
   const id = item.name || Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await item.blob.arrayBuffer())),
     b => b.toString(16).padStart(2, '0')).join('');
@@ -664,8 +665,9 @@ addEventListener('resize', () => {
   }, 30);
 });
 fitWidth();
-// Seedha browser mein kholne par photo Downloads mein chali jaati hai, isliye camera sirf My Camera app mein chalta hai
-if (hasHelper) {
+// File ko seedha browser mein kholne par photo Downloads mein chali jaati hai, isliye wahan camera sirf My Camera app mein chalta hai
+if (onWeb) start();
+else if (hasHelper) {
   // Ek hi window: nayi khule to purani (jaise minimize wali) khud band, recording chal rahi ho to nahi
   const windows = new BroadcastChannel('my-camera');
   windows.onmessage = () => { if (!recorder) window.close(); };
