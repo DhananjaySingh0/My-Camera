@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Camera</title>
+<style>
+  :root { --bar: 60px; --strip: 62px; --ratio: 1.6314; }
+  @media (display-mode: fullscreen) { :root { --ratio: 1.6166; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; overflow: hidden; background: #000; font: 14px -apple-system, system-ui, sans-serif; color: #222; }
+  #stage { height: calc(100vh - var(--bar)); }
+  #frame { position: relative; margin: 0 auto; width: min(100%, calc((100vh - var(--bar) - var(--strip)) * var(--ratio))); }
+  #video { width: 100%; aspect-ratio: var(--ratio); object-fit: cover; display: block; }
+  #video.mirror { transform: scaleX(-1); }
+  #message { position: absolute; inset: 0 0 var(--strip); display: flex; align-items: flex-end; justify-content: center; padding: 16px; text-align: center; font-size: 28px; color: #fff; text-shadow: 0 2px 8px #000; pointer-events: none; }
+  #viewer { position: absolute; inset: 0 0 var(--strip); background: #000; }
+  #viewer[hidden] { display: none; }
+  #media { height: 100%; }
+  #viewer img, #viewer video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  #gallery .selected { outline: 3px solid #2f72f0; outline-offset: -3px; }
+  #remove { position: absolute; width: 22px; height: 22px; padding: 0; border: 1px solid #0003; border-radius: 50%; background: #ececec; color: #444; display: grid; place-items: center; cursor: pointer; box-shadow: 0 1px 4px #0005; }
+  #remove[hidden], #menu[hidden] { display: none; }
+  #remove svg { width: 12px; height: 12px; stroke-width: 2.5; }
+  #menu { position: fixed; z-index: 2; min-width: 135px; padding: 5px; border-radius: 12px; background: #f4f4f4ee; backdrop-filter: blur(20px); box-shadow: 0 4px 20px #0006, 0 0 0 .5px #0004; }
+  #menu button { display: block; width: 100%; padding: 4px 11px; border: 0; border-radius: 7px; background: none; color: #222; font: inherit; text-align: left; white-space: nowrap; }
+  #menu button:not(:disabled):is(:hover, :focus-visible) { background: #2f72f0; color: #fff; outline: none; }
+  #gallery { display: flex; gap: 2px; height: var(--strip); padding: 2px; overflow-x: auto; scrollbar-width: none; background: #e6e6e6; }
+  #gallery > :first-child { margin-left: auto; }
+  #gallery img, #gallery video { height: 100%; display: block; cursor: pointer; }
+  #gallery video { outline: 2px solid #f00; outline-offset: -2px; }
+  #bar { height: var(--bar); display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 0 19px; background: #e4e1de; }
+  #modes { display: flex; }
+  #modes button { padding: 0; width: 31px; height: 24px; color: #333; border: 0; background: #d2cfcc; cursor: pointer; display: grid; place-items: center; }
+  #modes button:first-child { border-radius: 6px 0 0 6px; }
+  #modes button:last-child { border-radius: 0 6px 6px 0; }
+  #modes button[aria-pressed="true"] { background: #2f72f0; color: #fff; border-radius: 6px; }
+  svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+  #shot { width: 52px; height: 52px; border-radius: 50%; border: 0; padding: 0; background: color(display-p3 1 0 0); color: #fff; display: grid; place-items: center; cursor: pointer; }
+  #shot svg { width: 28px; height: 28px; }
+  #shot.recording { border-radius: 14px; }
+  #shot .film, #shot .stop, #shot.video .photo { display: none; }
+  #shot.video:not(.recording, .viewing) .film, #shot.recording .stop { display: block; }
+  #shot .lens { stroke: color(display-p3 1 0 0); }
+  /* Photo dekhte waqt: grey button, click se camera wapas */
+  #shot.viewing { background: linear-gradient(#fff, #ececec); color: #8b8b8f; box-shadow: 0 0 0 1px #0003, 0 1px 3px #0003; }
+  #shot.viewing .photo { display: block; }
+  #shot.viewing .lens { stroke: #f6f6f6; }
+  input:disabled { opacity: .6; }
+  button:disabled { opacity: .4; cursor: default; }
+  #effects { justify-self: end; width: 96px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: #d2cfcc; font: inherit; cursor: pointer; }
+  #panel { position: fixed; right: 16px; bottom: calc(var(--bar) + 8px); width: 240px; display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 12px; background: #e4e1de; box-shadow: 0 6px 24px #0008; }
+  #panel[hidden] { display: none; }
+  #panel label { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  #panel select { max-width: 150px; }
+  #panel span { white-space: nowrap; }
+  #light { min-width: 0; width: 112px; }
+  #info { font-size: 12px; color: #666; }
+</style>
+</head>
+<body>
+  <!-- Live preview ki sharpness: photo mein se uska dhundhla hissa ghatate hain. Halki hi rakhi hai, zyada par nakli lagta hai -->
+  <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+    <filter id="sharp" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="0.8" result="blur"/>
+      <feMerge result="soft"><feMergeNode in="SourceGraphic"/><feMergeNode in="blur"/></feMerge>
+      <feComposite in="SourceGraphic" in2="soft" operator="arithmetic" k2="1.45" k3="-0.45"/>
+    </filter>
+    <!-- Tone: contrast aur rang thode behtar -->
+    <filter id="tone" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="14" result="blur"/>
+      <feMerge result="soft"><feMergeNode in="SourceGraphic"/><feMergeNode in="blur"/></feMerge>
+      <feComposite in="SourceGraphic" in2="soft" operator="arithmetic" k2="1.06" k3="-0.06"/>
+      <feColorMatrix type="saturate" values="1.02"/>
+    </filter>
+  </svg>
+  <div id="stage">
+    <div id="frame">
+      <video id="video" class="mirror" autoplay playsinline muted></video>
+      <div id="message"></div>
+      <div id="viewer" hidden>
+        <div id="media"></div>
+      </div>
+      <div id="gallery"></div>
+      <button id="remove" title="Delete" aria-label="Delete" hidden><svg viewBox="0 0 24 24"><path d="M4 4l16 16M20 4L4 20"/></svg></button>
+    </div>
+  </div>
+
+  <div id="bar">
+    <div id="modes">
+      <button data-mode="four" aria-pressed="false" title="4 photo"><svg viewBox="0 0 24 24"><path d="M3 4h7v6H3zM14 4h7v6h-7zM3 14h7v6H3zM14 14h7v6h-7z"/></svg></button>
+      <button data-mode="photo" aria-pressed="true" title="Photo"><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3z"/><circle cx="12" cy="10" r="3"/><path d="M6 20c1-5 11-5 12 0"/></svg></button>
+      <button data-mode="video" aria-pressed="false" title="Video"><svg viewBox="0 0 24 24"><path d="M2 6h13v12H2zM15 10l7-4v12l-7-4"/></svg></button>
+    </div>
+    <button id="shot" aria-label="Photo lo" title="Photo lo" disabled><svg class="photo" viewBox="0 0 24 24"><path fill="currentColor" d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="3.6" class="lens"/></svg>
+      <svg class="film" viewBox="0 0 24 24"><path fill="currentColor" d="M2 6h13v12H2zM17 10.5l5-3.5v10l-5-3.5z"/></svg>
+      <svg class="stop" viewBox="0 0 24 24"><path fill="currentColor" d="M6 6h12v12H6z"/></svg>
+    </button>
+    <button id="effects">Effects</button>
+  </div>
+
+  <div id="menu" role="menu" hidden>
+    <button role="menuitem" id="export">Export...</button>
+    <button role="menuitem" id="exportOriginal">Export Original...</button>
+    <button role="menuitem" id="delete">Delete</button>
+  </div>
+
+  <div id="panel" hidden>
+    <label>Effect <select id="effect">
+      <option value="">Normal</option>
+      <option value="grayscale(1)">Black &amp; White</option>
+      <option value="sepia(0.8)">Sepia</option>
+      <option value="saturate(1.5) contrast(1.1)">Vivid</option>
+    </select></label>
+    <label><span>Roshni</span> <input type="range" id="light" min="0.5" max="1.5" step="0.05" value="1"></label>
+    <label>Mirror <input type="checkbox" id="mirror" checked></label>
+    <label>Enhance <input type="checkbox" id="enhance" checked></label>
+    <label>3s timer <input type="checkbox" id="timer"></label>
+    <label>Camera <select id="cameras"></select></label>
+    <button id="full">Full screen</button>
+    <div id="info"></div>
+  </div>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $('video'), shot = $('shot'), cameras = $('cameras'), mirror = $('mirror'),
+  info = $('info'), gallery = $('gallery'), enhance = $('enhance'), timer = $('timer'),
+  light = $('light'), effect = $('effect'), message = $('message'), panel = $('panel');
+let stream, mode = 'photo', recorder, db;
+
+async function start(deviceId) {
+  shot.disabled = true;
+  stream?.getTracks().forEach(t => t.stop());
+  try {
+    // 4K camera (jaise iPhone) ho to asli 4K, warna camera ka sabse bada 16:9 size
+    const size = { width: { ideal: 3840 }, height: { ideal: 2160 }, aspectRatio: { ideal: 16 / 9 } };
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: deviceId ? { ...size, deviceId: { exact: deviceId } } : size
+    });
+    const track = stream.getVideoTracks()[0], id = track.getSettings().deviceId;
+    track.addEventListener('ended', () => reconnect(id));
+    video.srcObject = stream;
+    await video.play();
+    await listCameras();
+    message.textContent = '';
+    shot.disabled = false;
+  } catch (e) {
+    message.textContent = 'Camera nahi khula. Camera permission allow karein.';
+    info.textContent = e.message;
+  }
+}
+
+// Camera beech mein kat jaaye (Mac so gaya, taar nikla) to khud dobara jodte hain, jab tak mil na jaaye
+async function reconnect(id) {
+  const live = () => stream.getVideoTracks()[0]?.readyState === 'live';
+  while (!live()) {
+    message.textContent = 'Camera dobara jud raha hai…';
+    await wait(1000);
+    if (live()) return; // is beech doosra camera chun liya
+    await start(id);
+    if (!live()) await start(); // wo camera nahi mila to jo bhi ho
+  }
+}
+
+// Jab tak camera khula aur dikh raha hai, screen ko sone nahi dete
+let awake;
+async function stayAwake() {
+  if (document.hidden || (awake && !awake.released)) return;
+  try { awake = await navigator.wakeLock.request('screen'); } catch { /* battery bahut kam ho to Mac mana kar sakta hai */ }
+}
+document.addEventListener('visibilitychange', stayAwake);
+
+async function listCameras() {
+  const current = stream.getVideoTracks()[0].getSettings().deviceId;
+  const list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  cameras.replaceChildren(...list.map((d, i) =>
+    new Option(d.label || 'Camera ' + (i + 1), d.deviceId, false, d.deviceId === current)));
+}
+
+video.addEventListener('resize', () => {
+  info.textContent = 'Camera size: ' + video.videoWidth + ' × ' + video.videoHeight;
+});
+
+const wait = ms => new Promise(r => setTimeout(r, ms));
+// Window chhupi ho to Chrome frame ki khabar nahi deta, isliye timer bhi; warna photo atak jaati hai
+const nextFrame = () => new Promise(r => { video.requestVideoFrameCallback(r); setTimeout(r, 100); });
+const brightness = () => Number(light.value);
+const look = () => `brightness(${brightness()}) ${effect.value}`;
+
+// Screen par jo dikh raha hai wahi hissa (beech se crop)
+function crop() {
+  const RATIO = video.clientWidth / video.clientHeight;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const w = Math.round(Math.min(vw, vh * RATIO)), h = Math.round(Math.min(vh, vw / RATIO));
+  return { x: (video.videoWidth - w) / 2, y: (video.videoHeight - h) / 2, w, h };
+}
+
+function makeCanvas(w, h) {
+  return Object.assign(document.createElement('canvas'), { width: w, height: h });
+}
+
+function draw(ctx, c, filter = 'none') {
+  ctx.save();
+  if (mirror.checked) { ctx.translate(c.w, 0); ctx.scale(-1, 1); }
+  ctx.filter = filter;
+  ctx.drawImage(video, c.x, c.y, c.w, c.h, 0, 0, c.w, c.h);
+  ctx.restore();
+}
+
+// Sharpness: har pixel ko `step` door ke pixels se thoda alag karte hain
+function sharpen(img, amount, step) {
+  const { width: w, height: h, data } = img;
+  const src = data.slice(), row = w * 4 * step, col = 4 * step;
+  for (let y = step; y < h - step; y++) {
+    for (let x = step; x < w - step; x++) {
+      const p = (y * w + x) * 4;
+      for (let i = p; i < p + 3; i++) {
+        const around = (src[i - col] + src[i + col] + src[i - row] + src[i + row]) / 4;
+        data[i] = src[i] + amount * (src[i] - around);
+      }
+    }
+  }
+}
+
+// Sharpness jaan-boojhkar halki: zyada karne par twacha nakli aur kinare safed lagte hain
+const OUT_WIDTH = 3840, FRAMES = 6, TILE = 8, BLOCK = 32;
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+
+// Photo/video ke liye preview wale filters ki copy, kyunki unka blur size alag hota hai
+for (const [from, to] of [['tone', 'toneOut'], ['sharp', 'sharpVideo']]) {
+  const copy = $(from).cloneNode(true);
+  copy.id = to;
+  $(from).after(copy);
+}
+
+// `width` px chaudi tasveer par preview jaisa hi tone
+function toneFor(width) {
+  document.querySelector('#toneOut feGaussianBlur').setAttribute('stdDeviation', 14 * width / video.clientWidth);
+  return ' url(#toneOut)';
+}
+
+// Ek aur frame jodna, daane kam karne ke liye. Jo hissa hila ho (8x8 ke khane aur unke padosi)
+// use nahi jodte: wo sirf base frame se aata hai, warna haath par lakeerein ban jaati hain
+function addFrame(sum, total, first, d, w, h) {
+  const tw = Math.ceil(w / TILE), th = Math.ceil(h / TILE);
+  const diff = new Float32Array(tw * th), seen = new Float32Array(tw * th);
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i += 4) {
+    const t = (y / TILE | 0) * tw + (x / TILE | 0);
+    diff[t] += Math.abs(d[i] - first[i]) + Math.abs(d[i + 1] - first[i + 1]) + Math.abs(d[i + 2] - first[i + 2]);
+    seen[t] += 3;
+  }
+  // Khane ka bharosa: 1 = bilkul sthir, 0 = hila. Aas-paas 2 khane tak ka sabse zyada fark dekhte hain
+  const trust = new Float32Array(tw * th);
+  for (let ty = 0; ty < th; ty++) for (let tx = 0; tx < tw; tx++) {
+    let most = 0;
+    for (let b = Math.max(0, ty - 2); b <= Math.min(th - 1, ty + 2); b++)
+      for (let a = Math.max(0, tx - 2); a <= Math.min(tw - 1, tx + 2); a++)
+        most = Math.max(most, diff[b * tw + a] / seen[b * tw + a]);
+    trust[ty * tw + tx] = clamp((6 - most) / 3, 0, 1);
+  }
+  // Khanon ke beech dheere-dheere badalte hain, taaki jod ki lakeer na dikhe
+  for (let y = 0, p = 0; y < h; y++) {
+    const fy = clamp((y + 0.5) / TILE - 0.5, 0, th - 1), y0 = fy | 0, y1 = Math.min(y0 + 1, th - 1), v = fy - y0;
+    for (let x = 0; x < w; x++, p++) {
+      const fx = clamp((x + 0.5) / TILE - 0.5, 0, tw - 1), x0 = fx | 0, x1 = Math.min(x0 + 1, tw - 1), u = fx - x0;
+      const k = (trust[y0 * tw + x0] * (1 - u) + trust[y0 * tw + x1] * u) * (1 - v)
+        + (trust[y1 * tw + x0] * (1 - u) + trust[y1 * tw + x1] * u) * v;
+      if (!k) continue;
+      const i = p * 4;
+      sum[i] += k * d[i]; sum[i + 1] += k * d[i + 1]; sum[i + 2] += k * d[i + 2];
+      total[p] += k;
+    }
+  }
+}
+
+// Aadhe size ki black & white copy: frames ki tulna isi par tez hoti hai
+function halfGray({ data, width, height }) {
+  const w = width >> 1, h = height >> 1, g = new Float32Array(w * h), row = width * 4;
+  for (let y = 0, p = 0; y < h; y++) for (let x = 0; x < w; x++, p++) {
+    const i = (y * 2 * width + x * 2) * 4 + 1; // hara rang = roshni ke sabse kareeb
+    g[p] = (data[i] + data[i + 4] + data[i + row] + data[i + row + 4]) / 4;
+  }
+  return { g, w, h };
+}
+
+// Beech ka hissa kitna saaf hai: hila hua frame kam number laata hai
+function clarity({ g, w, h }) {
+  let sum = 0;
+  for (let y = h * 0.15 | 0; y < h * 0.85; y++) for (let x = w * 0.2 | 0; x < w * 0.8; x++) {
+    const p = y * w + x, a = g[p + 1] - g[p - 1], b = g[p + w] - g[p - w];
+    sum += a * a + b * b;
+  }
+  return sum;
+}
+
+// a ka hissa (x0..x1, y0..y1) b mein (dx, dy) hatkar kitna alag hai (ausat fark)
+function mismatch(a, b, x0, y0, x1, y1, dx, dy, skip) {
+  const { w, h } = a;
+  let sum = 0, n = 0;
+  for (let y = Math.max(y0, -dy); y < Math.min(y1, h - dy); y += skip)
+    for (let x = Math.max(x0, -dx); x < Math.min(x1, w - dx); x += skip) {
+      sum += Math.abs(a.g[y * w + x] - b.g[(y + dy) * w + x + dx]); n++;
+    }
+  return n ? sum / n : Infinity;
+}
+
+// Frame ko base ke upar baithana: pehle poore frame ka khiskaav, phir har khane ka apna,
+// kyunki chehra hilta hai par deewar nahi
+function align(base, a, frame, b) {
+  const { width: W, height: H } = base, { w, h } = a, src = frame.data, out = new Uint8ClampedArray(src.length);
+  let gx = 0, gy = 0, best = mismatch(a, b, 0, 0, w, h, 0, 0, 6);
+  for (const [reach, step] of [[16, 4], [3, 1]]) {
+    const cx = gx, cy = gy;
+    for (let dy = cy - reach; dy <= cy + reach; dy += step) for (let dx = cx - reach; dx <= cx + reach; dx += step) {
+      const m = mismatch(a, b, 0, 0, w, h, dx, dy, 6);
+      if (m < best) { best = m; gx = dx; gy = dy; }
+    }
+  }
+  const starts = gx || gy ? [[0, 0], [gx, gy]] : [[0, 0]];
+  const fullDiff = (x0, y0, x1, y1, dx, dy) => {
+    let sum = 0, n = 0;
+    for (let y = Math.max(y0, -dy); y < Math.min(y1, H - dy); y += 2) for (let x = Math.max(x0, -dx); x < Math.min(x1, W - dx); x += 2) {
+      sum += Math.abs(base.data[(y * W + x) * 4 + 1] - src[((y + dy) * W + x + dx) * 4 + 1]); n++;
+    }
+    return n ? sum / n : Infinity;
+  };
+  for (let y0 = 0; y0 < h; y0 += BLOCK) for (let x0 = 0; x0 < w; x0 += BLOCK) {
+    const x1 = Math.min(w, x0 + BLOCK), y1 = Math.min(h, y0 + BLOCK);
+    let bx = 0, by = 0, low = Infinity;
+    for (const [sx, sy] of starts) for (let j = -4; j <= 4; j++) for (let i = -4; i <= 4; i++) {
+      // Sapaat jagah par bewajah na khiske, isliye door jaane ki thodi keemat
+      const m = mismatch(a, b, x0, y0, x1, y1, sx + i, sy + j, 2) + 0.1 * (Math.abs(i) + Math.abs(j));
+      if (m < low) { low = m; bx = sx + i; by = sy + j; }
+    }
+    const X0 = x0 * 2, Y0 = y0 * 2, X1 = x1 === w ? W : x1 * 2, Y1 = y1 === h ? H : y1 * 2;
+    let mx = bx * 2, my = by * 2, fine = fullDiff(X0, Y0, X1, Y1, mx, my) - 0.1;
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+      const m = fullDiff(X0, Y0, X1, Y1, bx * 2 + i, by * 2 + j);
+      if (m < fine) { fine = m; mx = bx * 2 + i; my = by * 2 + j; }
+    }
+    for (let y = Y0; y < Y1; y++) for (let x = X0; x < X1; x++) {
+      const to = (y * W + x) * 4, from = (clamp(y + my, 0, H - 1) * W + clamp(x + mx, 0, W - 1)) * 4;
+      out[to] = src[from]; out[to + 1] = src[from + 1]; out[to + 2] = src[from + 2];
+    }
+  }
+  return out;
+}
+
+// Enhance: sabse saaf frame chunkar baaki usme jodte hain, daane kam, phir 3840 px chauda aur sharp
+async function capture() {
+  const c = crop(), canvas = makeCanvas(c.w, c.h);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  draw(ctx, c);
+  if (!enhance.checked) return canvas;
+  // Pehle saare frames jaldi se le lo, hisaab baad mein
+  const frames = [ctx.getImageData(0, 0, c.w, c.h)];
+  while (frames.length < FRAMES) {
+    await nextFrame();
+    draw(ctx, c);
+    frames.push(ctx.getImageData(0, 0, c.w, c.h));
+  }
+  const grays = frames.map(halfGray), scores = grays.map(clarity);
+  const pick = scores.indexOf(Math.max(...scores));
+  const img = frames[pick], first = img.data;
+  const sum = Float32Array.from(first), total = new Float32Array(c.w * c.h).fill(1);
+  frames.forEach((frame, n) => {
+    if (n !== pick) addFrame(sum, total, first, align(img, grays[pick], frame, grays[n]), c.w, c.h);
+  });
+  for (let i = 0, p = 0; i < first.length; i += 4, p++)
+    for (let k = i; k < i + 3; k++) first[k] = sum[k] / total[p];
+  sharpen(img, 0.25, 1);
+  ctx.putImageData(img, 0, 0);
+  const toned = makeCanvas(c.w, c.h), tonedCtx = toned.getContext('2d');
+  tonedCtx.filter = toneFor(c.w);
+  tonedCtx.drawImage(canvas, 0, 0);
+  if (c.w >= OUT_WIDTH) return toned;
+
+  const big = makeCanvas(OUT_WIDTH, Math.round(OUT_WIDTH * c.h / c.w));
+  const bigCtx = big.getContext('2d', { willReadFrequently: true });
+  bigCtx.imageSmoothingQuality = 'high';
+  bigCtx.drawImage(toned, 0, 0, big.width, big.height);
+  const out = bigCtx.getImageData(0, 0, big.width, big.height);
+  sharpen(out, 0.3, 2);
+  bigCtx.putImageData(out, 0, 0);
+  return big;
+}
+
+async function countdown() {
+  if (!timer.checked) return;
+  for (let t = 3; t > 0; t--) { message.textContent = t; await wait(1000); }
+}
+
+async function fourPhotos() {
+  const shots = [];
+  for (let n = 1; n <= 4; n++) {
+    message.textContent = n;
+    await wait(1200);
+    shots.push(await capture());
+  }
+  const { width: w, height: h } = shots[0];
+  const grid = makeCanvas(w, h);
+  shots.forEach((s, i) => grid.getContext('2d').drawImage(s, (i % 2) * w / 2, Math.floor(i / 2) * h / 2, w / 2, h / 2));
+  return grid;
+}
+
+// Bade button ka icon aur naam mode ke hisaab se
+function updateShot() {
+  shot.classList.toggle('video', mode === 'video');
+  shot.classList.toggle('recording', !!recorder);
+  shot.classList.toggle('viewing', !!viewing);
+  shot.title = viewing ? 'Camera par wapas' : recorder ? 'Recording roko' : mode === 'video' ? 'Video record karo' : mode === 'four' ? '4 photo lo' : 'Photo lo';
+  shot.setAttribute('aria-label', shot.title);
+}
+
+async function record() {
+  if (recorder) { recorder.stop(); return; }
+  shot.disabled = true;
+  let audio = [];
+  try { audio = (await navigator.mediaDevices.getUserMedia({ audio: true })).getAudioTracks(); }
+  catch { info.textContent = 'Mic allow nahi hai, video bina awaaz ke banega.'; }
+  // Enhance on ho to 3840 px chauda; encoder ko even size chahiye
+  const c = crop(), scale = enhance.checked ? Math.max(1, OUT_WIDTH / c.w) : 1;
+  const even = n => 2 * Math.round(n / 2);
+  const canvas = makeCanvas(even(c.w * scale), even(c.h * scale)), ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  // Pehle camera ke size par sharp, phir bada: seedha 4K par sharp karna bhaari hai
+  const small = makeCanvas(c.w, c.h), smallCtx = small.getContext('2d');
+  const sharp = enhance.checked ? toneFor(c.w) + ' url(#sharpVideo)' : '';
+  // Blur utna hi jitna preview mein dikhta hai
+  document.querySelector('#sharpVideo feGaussianBlur').setAttribute('stdDeviation', 0.8 * c.w / video.clientWidth);
+  let running = true;
+  (async () => {
+    while (running) {
+      draw(smallCtx, c, look() + sharp);
+      ctx.drawImage(small, 0, 0, canvas.width, canvas.height);
+      await nextFrame();
+    }
+  })();
+  const chunks = [];
+  // H.264 + AAC QuickTime mein bhi chalta hai
+  const type = ['video/mp4;codecs=avc1.640033,mp4a.40.2', 'video/mp4', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+  recorder = new MediaRecorder(new MediaStream([...canvas.captureStream(30).getVideoTracks(), ...audio]),
+    { mimeType: type, videoBitsPerSecond: canvas.width >= OUT_WIDTH ? 30e6 : 8e6 });
+  recorder.ondataavailable = e => chunks.push(e.data);
+  recorder.onstop = () => {
+    running = false;
+    audio.forEach(t => t.stop());
+    recorder = null;
+    updateShot();
+    keep(new Blob(chunks, { type }));
+  };
+  recorder.start();
+  updateShot();
+  shot.disabled = false;
+}
+
+shot.addEventListener('click', async () => {
+  panel.hidden = true;
+  if (viewing) { closeView(); return; } // pehle camera par wapas
+  if (recorder) { record(); return; } // recording roko
+  shot.disabled = true;
+  if (mode === 'video') { record(); return; }
+  await countdown();
+  message.textContent = '';
+  const original = mode === 'four' ? await fourPhotos() : await capture();
+  message.textContent = '';
+  shot.disabled = false;
+  if (!effect.value && brightness() === 1) { keep(await toPng(original)); return; }
+  // Effect ho to bina effect wali photo bhi rakhte hain (Export Original)
+  const edited = makeCanvas(original.width, original.height), ctx = edited.getContext('2d');
+  ctx.filter = look();
+  ctx.drawImage(original, 0, 0);
+  keep(await toPng(edited), await toPng(original));
+});
+
+const toPng = canvas => new Promise(r => canvas.toBlob(r, 'image/png'));
+const fileName = blob => 'photo-' + Date.now() + '.' + blob.type.split('/')[1].split(';')[0];
+
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  Object.assign(document.createElement('a'), { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// "Kahan save karein" wala dialog
+async function exportFile(blob) {
+  try {
+    const file = await showSaveFilePicker({ suggestedName: fileName(blob) });
+    const out = await file.createWritable();
+    await out.write(blob);
+    await out.close();
+  } catch (e) {
+    if (e.name !== 'AbortError') alert('Export nahi hua: ' + e.message);
+  }
+}
+
+// Patti ki har cheez: { blob, original, key, el }. viewing = jo upar badi dikh rahi hai
+let viewing;
+function view(item) {
+  closeView();
+  viewing = item;
+  const isVideo = item.blob.type.startsWith('video');
+  const el = document.createElement(isVideo ? 'video' : 'img');
+  el.src = item.el.src;
+  if (isVideo) { el.controls = true; el.autoplay = true; }
+  $('media').replaceChildren(el);
+  item.el.classList.add('selected');
+  $('viewer').hidden = false;
+  updateShot();
+  placeRemove();
+}
+function closeView() {
+  viewing?.el.classList.remove('selected');
+  viewing = null;
+  $('viewer').hidden = true;
+  $('media').replaceChildren();
+  updateShot();
+  placeRemove();
+}
+
+// ✕ button chuni hui photo ke kone par; patti ke bahar isliye taaki kate nahi
+function placeRemove() {
+  const button = $('remove'), box = gallery.getBoundingClientRect(), thumb = viewing?.el.getBoundingClientRect();
+  button.hidden = !thumb || thumb.right < box.left + 11 || thumb.left > box.right - 11;
+  if (button.hidden) return;
+  button.style.left = Math.max(0, thumb.left - box.left - 11) + 'px';
+  button.style.top = gallery.offsetTop - 7 + 'px';
+}
+gallery.addEventListener('scroll', placeRemove);
+addEventListener('resize', placeRemove);
+$('remove').addEventListener('click', () => remove(viewing));
+
+// Thodi der ka message, bina kuch roke
+function note(text) {
+  message.textContent = text;
+  setTimeout(() => { if (message.textContent === text) message.textContent = ''; }, 3000);
+}
+
+// My Camera.app se khulne par downloads seedha My Photo folder mein jaate hain, aur app ka
+// helper (helper.sh) neeche wala console message padhkar wahan se file hata deta hai
+const hasHelper = new URLSearchParams(location.search).get('helper') === 'log';
+
+async function deleteFile(item) {
+  if (!hasHelper) { note('Sirf app se hati. File bhi hatane ke liye window band karke My Camera.app se kholein'); return; }
+  // Purani cheezon ka naam yaad nahi, unhe content (SHA-256) se pehchante hain
+  const id = item.name || Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await item.blob.arrayBuffer())),
+    b => b.toString(16).padStart(2, '0')).join('');
+  console.log('MYCAMERA-DELETE ' + id);
+}
+
+// Seedha delete: app se bhi, My Photo folder se bhi
+function remove(item) {
+  if (item.removed) return;
+  item.removed = true;
+  if (viewing === item) closeView();
+  item.el.remove();
+  URL.revokeObjectURL(item.el.src);
+  if (item.key !== undefined) db.transaction('items', 'readwrite').objectStore('items').delete(item.key);
+  placeRemove();
+  deleteFile(item);
+}
+
+// Right-click menu
+const menu = $('menu');
+let menuItem;
+function openMenu(e, item) {
+  menuItem = item;
+  $('exportOriginal').disabled = !item.original;
+  menu.hidden = false;
+  menu.style.left = Math.min(e.clientX, innerWidth - menu.offsetWidth - 8) + 'px';
+  menu.style.top = Math.min(e.clientY, innerHeight - menu.offsetHeight - 8) + 'px';
+}
+const closeMenu = () => menu.hidden = true;
+$('export').addEventListener('click', () => exportFile(menuItem.blob));
+$('exportOriginal').addEventListener('click', () => exportFile(menuItem.original));
+$('delete').addEventListener('click', () => { closeMenu(); remove(menuItem); });
+addEventListener('click', closeMenu);
+addEventListener('blur', closeMenu);
+addEventListener('pointerdown', e => { if (!menu.contains(e.target)) closeMenu(); });
+addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (menu.hidden) closeView(); else closeMenu();
+});
+
+// Patti mein dikhana
+function show(item) {
+  const el = item.el = document.createElement(item.blob.type.startsWith('video') ? 'video' : 'img');
+  el.src = URL.createObjectURL(item.blob);
+  el.title = 'Bada dekhein';
+  const busy = () => recorder || shot.disabled;
+  el.addEventListener('click', () => { if (!busy()) view(item); });
+  el.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    if (busy()) return;
+    if (viewing !== item) view(item);
+    openMenu(e, item);
+  });
+  gallery.append(el);
+  gallery.scrollLeft = gallery.scrollWidth;
+}
+
+function keep(blob, original) {
+  const item = { blob, original, name: fileName(blob) };
+  show(item);
+  download(blob, item.name);
+  if (db) db.transaction('items', 'readwrite').objectStore('items').add({ blob, original, name: item.name }).onsuccess = e => item.key = e.target.result;
+}
+
+// Purani photos yaad rakhna, taaki refresh ke baad bhi patti mein rahein
+const open = indexedDB.open('my-camera', 1);
+open.onupgradeneeded = () => open.result.createObjectStore('items', { autoIncrement: true });
+open.onsuccess = () => {
+  db = open.result;
+  db.transaction('items').objectStore('items').openCursor().onsuccess = e => {
+    const cursor = e.target.result;
+    if (!cursor) return;
+    const saved = cursor.value; // pehle seedha Blob save hota tha
+    show({ ...(saved instanceof Blob ? { blob: saved } : saved), key: cursor.key });
+    cursor.continue();
+  };
+};
+
+$('modes').addEventListener('click', e => {
+  const button = e.target.closest('button');
+  if (!button || recorder) return;
+  mode = button.dataset.mode;
+  updateShot();
+  for (const b of $('modes').children) b.setAttribute('aria-pressed', b === button);
+});
+$('effects').addEventListener('click', () => panel.hidden = !panel.hidden);
+const updatePreview = () => video.style.filter = look() + (enhance.checked ? ' url(#tone) url(#sharp)' : '');
+for (const el of [light, effect, enhance]) el.addEventListener('input', updatePreview);
+updatePreview();
+mirror.addEventListener('change', () => video.classList.toggle('mirror', mirror.checked));
+cameras.addEventListener('change', () => start(cameras.value));
+$('full').addEventListener('click', () =>
+  document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+
+// Full screen ke bina window ko video se zyada chauda nahi hone dete, warna side mein black aata hai
+const isFull = () => document.fullscreenElement || matchMedia('(display-mode: fullscreen)').matches || outerHeight >= screen.height;
+let fitTimer;
+function fitWidth(tries = 0) {
+  if (isFull()) return;
+  // Maximize ke animation mein outerWidth purana hota hai; poora hone ka intezaar
+  if (innerWidth > outerWidth + 4) {
+    if (tries < 10) fitTimer = setTimeout(fitWidth, 100, tries + 1);
+    return;
+  }
+  const css = getComputedStyle(document.documentElement), px = name => parseFloat(css.getPropertyValue(name));
+  const extra = innerWidth - Math.round((innerHeight - px('--bar') - px('--strip')) * px('--ratio'));
+  if (extra <= 1) return;
+  const maximized = outerWidth >= screen.availWidth;
+  resizeTo(outerWidth - extra, outerHeight);
+  if (maximized) moveTo(screen.availLeft + extra / 2, screenY); // beech mein
+}
+// Maximize par turant beech mein; kinare se kheenchte waqt haath rukne ka intezaar
+const isMaximized = () => outerWidth >= screen.availWidth && innerWidth === outerWidth;
+addEventListener('resize', () => {
+  clearTimeout(fitTimer);
+  if (isMaximized()) { fitWidth(); return; }
+  fitTimer = setTimeout(() => {
+    if (isMaximized()) fitWidth();
+    else fitTimer = setTimeout(fitWidth, 170);
+  }, 30);
+});
+fitWidth();
+// Seedha browser mein kholne par photo Downloads mein chali jaati hai, isliye camera sirf My Camera app mein chalta hai
+if (hasHelper) {
+  // Ek hi window: nayi khule to purani (jaise minimize wali) khud band, recording chal rahi ho to nahi
+  const windows = new BroadcastChannel('my-camera');
+  windows.onmessage = () => { if (!recorder) window.close(); };
+  windows.postMessage('opened');
+  start();
+  stayAwake();
+}
+else message.textContent = 'Yahan photo Downloads mein chali jayegi. Ise band karke "My Camera" app kholiye.';
+</script>
+</body>
+</html>
